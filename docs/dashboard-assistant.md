@@ -23,6 +23,27 @@ contentskills-dashboard`. `GET /api/agent` reports `{provider, model, configured
 freeTierOnly, fallback}` without any secret; the button stays disabled and says
 so until `configured` is true.
 
+OpenAI-compatible model ids may contain `/` (for example `nous/welcome`), and
+`provider` reports the endpoint hostname when it is not Google.
+
+## Free-tier Nous token
+
+`deploy/refresh-contentskills-agent-token` refreshes the free Nous guest token,
+writes `~/.config/contentskills-dashboard.env` (`0600`) with the key, endpoint,
+model and `CONTENTSKILLS_AGENT_FREE_TIER_ONLY=1`, and restarts the dashboard only
+when the token changed or the service is down. `deploy/contentskills-agent-token.timer`
+runs it every five minutes:
+
+```sh
+sudo install -m 644 deploy/contentskills-agent-token.service deploy/contentskills-agent-token.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now contentskills-agent-token.timer
+```
+
+The token itself is never written to this repository or to the dashboard config.
+If a usable token cannot be obtained, the timer exits non-zero instead of writing
+a stale credential, and the assistant fails closed.
+
 ## API and limits
 
 - `GET /api/agent` — status, no secrets, no network call.

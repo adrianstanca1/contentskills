@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh the ContentSkills dashboard assistant free-tier token
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=administrator
+Environment=HOME=/home/administrator
+Environment=HERMES_HOME=/home/administrator/.hermes
+WorkingDirectory=/home/administrator/contentskills
+ExecStart=/home/administrator/contentskills/deploy/refresh-contentskills-agent-token
+TimeoutStartSec=180

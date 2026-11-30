@@ -57,13 +57,27 @@ test('cloud access stays disabled until a key and free-tier-only confirmation ar
   }, {apiKey: '', freeTierOnly: false});
 
   assert.deepEqual(agent.status(), {provider: 'Google Gemini API', model: 'gemini-3.8-flash', configured: false, freeTierOnly: false, fallback: 'none'});
-  await assert.rejects(agent.chat({message: 'hello', project: 'demo'}), /free-tier Gemini configuration/i);
+  await assert.rejects(agent.chat({message: 'hello', project: 'demo'}), /free-tier configuration/i);
   assert.equal(requests, 0);
 });
 
 test('a key without free-tier confirmation is reported as not configured', async t => {
   const {agent} = await fixture(t, async () => Response.json(response('Must not reach the network.')), {freeTierOnly: false});
   assert.equal(agent.status().configured, false);
+});
+
+test('OpenAI-style model ids and free-tier hosts are accepted', async t => {
+  let captured;
+  const {agent} = await fixture(t, async (url, options) => {
+    captured = {url, options};
+    return Response.json(response('Connected.'));
+  }, {model: 'nous/welcome', url: 'https://welcome-api.nousresearch.com/v1/chat/completions', apiKey: 'test-secret'});
+
+  const out = await agent.chat({message: 'hello', project: 'demo'});
+
+  assert.equal(out.reply, 'Connected.');
+  assert.equal(JSON.parse(captured.options.body).model, 'nous/welcome');
+  assert.deepEqual(agent.status(), {provider: 'welcome-api.nousresearch.com', model: 'nous/welcome', configured: true, freeTierOnly: true, fallback: 'none'});
 });
 
 test('model requests use the configured remote endpoint and credentials', async t => {

@@ -77,10 +77,10 @@ export function createAgent({root, fetchImpl = globalThis.fetch, model = MODEL, 
   if (typeof root !== 'string' || !root.startsWith('/')) throw new Error('An absolute ContentSkills project root is required.');
   if (typeof fetchImpl !== 'function') throw new Error('A fetch implementation is required.');
   if (typeof url !== 'string' || new URL(url).protocol !== 'https:') throw new Error('The assistant endpoint must use HTTPS.');
-  if (typeof model !== 'string' || !/^[a-z0-9.-]{1,80}$/i.test(model)) throw new Error('The assistant model name is invalid.');
+  if (typeof model !== 'string' || !/^[a-z0-9][a-z0-9._/-]{0,79}$/i.test(model)) throw new Error('The assistant model name is invalid.');
   const active = new Set();
   async function chat({message, project, history = []} = {}) {
-    if (!apiKey || !freeTierOnly) throw new Error('The dashboard assistant is disabled until the free-tier Gemini configuration is confirmed.');
+    if (!apiKey || !freeTierOnly) throw new Error('The dashboard assistant is disabled until the free-tier configuration is confirmed.');
     if (active.size >= 2) throw new Error('The video assistant is busy. Try again in a moment.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Type a message first.');
     if (message.length > MAX_MESSAGE) throw new Error(`Messages are limited to ${MAX_MESSAGE} characters.`);
@@ -117,6 +117,7 @@ export function createAgent({root, fetchImpl = globalThis.fetch, model = MODEL, 
       active.delete(controller);
     }
   }
-  const status = () => ({provider: 'Google Gemini API', model, configured: Boolean(apiKey) && freeTierOnly, freeTierOnly, fallback: 'none'});
+  const provider = new URL(url).hostname === 'generativelanguage.googleapis.com' ? 'Google Gemini API' : new URL(url).hostname;
+  const status = () => ({provider, model, configured: Boolean(apiKey) && freeTierOnly, freeTierOnly, fallback: 'none'});
   return {chat, status, close() { for (const controller of active) controller.abort(); active.clear(); }};
 }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the ContentSkills dashboard assistant free-tier token fresh
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=contentskills-agent-token.service
+
+[Install]
+WantedBy=timers.target
