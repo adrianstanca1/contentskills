@@ -1,0 +1,22 @@
+[Unit]
+Description=ContentSkills private dashboard server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/home/administrator/contentskills
+Environment=PORT=4600
+Environment=CONTENTSKILLS_PUBLIC_ORIGIN=https://cortexbuildpro.com
+ExecStart=/home/administrator/.nvm/versions/node/v22.23.4/bin/node /home/administrator/contentskills/dashboard/serve.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/administrator/contentskills
+
+[Install]
+WantedBy=multi-user.target
