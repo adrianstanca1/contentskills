@@ -5,6 +5,10 @@
 // Small JSON endpoints: the draft player lists projects and saves the review of a candidate piece; the review page
 // (/pipeline/review/) reads and writes a project's marks (projects/<name>/review.json) and asks for thumbnails of its video.
 //   GET    /api/settings                                  the user's settings (settings/defaults.json + settings/user.json, merged)
+//   GET    /api/resources                                 read-only catalog: skills, plugins, themes, templates, gallery video
+//   GET    /api/resources/<type>/<id>                     one resource's source text as JSON (whitelisted types and ids only)
+//   GET    /api/agent                                     assistant status (no secrets)
+//   POST   /api/agent                                     {message, project?, history?} -> {reply, actions}; read-only, rate limited
 //   GET    /api/projects                                  every project, for the lists
 //   POST   /api/projects/<name>/shots/<id>/candidates/<n> {status} or {pick: true}
 //   GET    /api/projects/<name>/review                    {project, marks, versions: [the videos in out/]}
@@ -42,10 +46,29 @@ import {approvalStatus, approve} from '../pipeline/approve.mjs';
 import {readSettingsSafe} from '../pipeline/settings.mjs';
 import {themeFile} from '../pipeline/tools.mjs';
 import {renderBusy} from '../pipeline/lock.mjs';
+import {createAgent} from './agent.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const publicOrigin = process.env.CONTENTSKILLS_PUBLIC_ORIGIN ? new URL(process.env.CONTENTSKILLS_PUBLIC_ORIGIN) : null;
+if (publicOrigin && (publicOrigin.protocol !== 'https:' || publicOrigin.origin !== process.env.CONTENTSKILLS_PUBLIC_ORIGIN || publicOrigin.pathname !== '/'))
+  throw Error('CONTENTSKILLS_PUBLIC_ORIGIN must be a canonical HTTPS origin, such as https://example.com');
 const allowed = ['dashboard', 'gallery', 'library', 'pipeline', 'projects', 'style'];
 const statuses = ['draft', 'usable', 'rejected'];
+const allowedHost = value => {
+  try {
+    const host = String(value ?? '').toLowerCase();
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || /^\[::1\](?::\d+)?$/.test(host)) return true;
+    return Boolean(publicOrigin && host === publicOrigin.host.toLowerCase());
+  } catch { return false; }
+};
+const allowedOrigin = value => {
+  if (!value) return true;
+  try {
+    const origin = new URL(value);
+    if (origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)) return true;
+    return Boolean(publicOrigin && origin.origin === publicOrigin.origin && origin.protocol === 'https:');
+  } catch { return false; }
+};
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
@@ -54,8 +77,105 @@ const types = {
 };
 const sendJson = (res, code, body) => res.writeHead(code, {'content-type': types['.json'], 'cache-control': 'no-store'}).end(JSON.stringify(body));
 
+// ---------- the read-only resource catalog (dashboard/resources.html) ----------
+const RESOURCE_TYPES = new Set(['skills', 'plugins', 'themes', 'templates', 'video']);
+const RESOURCE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PLUGIN_FILES = {root: 'plugin.json', claude: '.claude-plugin/plugin.json', grok: '.grok-plugin/plugin.json'};
+const resourceHref = (type, id) => `/api/resources/${type}/${id}`;
+/** Frontmatter fields of a SKILL.md: name and description are plain single-line values. */
+function skillMeta(text) {
+  const end = text.indexOf('\n---', 4), head = end > 0 ? text.slice(4, end) : '';
+  const field = key => {
+    const found = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(head);
+    return found ? found[1].trim().replace(/^["']|["']$/g, '') : '';
+  };
+  return {name: field('name'), description: field('description')};
+}
+/** One damaged catalog entry must not take down the whole page. */
+const safe = (read, fallback) => { try { return read(); } catch { return fallback; } };
+const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+function resourceCatalog() {
+  const skills = safe(() => readdirSync(join(root, 'skills')), []).filter(id => RESOURCE_ID.test(id) && existsSync(join(root, 'skills', id, 'SKILL.md')))
+    .map(id => safe(() => {
+      const meta = skillMeta(readFileSync(join(root, 'skills', id, 'SKILL.md'), 'utf8'));
+      return {id, name: meta.name || id, description: meta.description || `The ${id} skill.`, href: resourceHref('skills', id), category: 'skill'};
+    }, null)).filter(Boolean);
+  const plugins = Object.entries(PLUGIN_FILES).map(([id, file]) => safe(() => {
+    const meta = readJson(join(root, file));
+    return {id, name: `${meta.name} (${id})`, description: meta.description ?? '', href: resourceHref('plugins', id), source: file.startsWith('.') ? file.slice(1) : file};
+  }, null)).filter(Boolean);
+  const themes = safe(() => readdirSync(join(root, 'library', 'themes')), []).filter(id => RESOURCE_ID.test(id) && existsSync(join(root, 'library', 'themes', id, 'theme.json')))
+    .map(id => safe(() => {
+      const meta = readJson(join(root, 'library', 'themes', id, 'theme.json'));
+      return {id, name: meta.title ?? id, description: meta.summary ?? `The ${id} theme.`, href: resourceHref('themes', id)};
+    }, null)).filter(Boolean);
+  const templates = safe(() => readdirSync(join(root, 'templates')), []).filter(id => RESOURCE_ID.test(id) && existsSync(join(root, 'templates', id, 'example.json')))
+    .map(id => ({id, name: id, description: `Reusable ${id} template.`, href: resourceHref('templates', id), kind: 'template'}));
+  const gallery = safe(() => readJson(join(root, 'gallery', 'index.json')), {});
+  const video = (Array.isArray(gallery.sections) ? gallery.sections : []).flatMap(section => (Array.isArray(section?.items) ? section.items : []).map((item, index) => {
+    const id = `${section.id}-${index + 1}`.slice(0, 64);
+    return {id, name: String(item.title ?? id), description: String(item.description ?? ''), href: resourceHref('video', id), kind: String(section.id ?? 'video'), ...(item.src ? {src: `/gallery/${item.src}`} : {}), ...(typeof item.seconds === 'number' ? {seconds: item.seconds} : {})};
+  })).filter(item => RESOURCE_ID.test(item.id));
+  return {skills, plugins, themes, templates, video};
+}
+/** Only whitelisted types and plain ids may address a file; no caller-supplied path is joined. */
+function resourceDetail(type, id) {
+  if (!RESOURCE_TYPES.has(type) || !RESOURCE_ID.test(id)) return null;
+  return safe(() => {
+    let file, name, description;
+    if (type === 'skills') {
+      file = join(root, 'skills', id, 'SKILL.md');
+      if (!existsSync(file)) return null;
+      const meta = skillMeta(readFileSync(file, 'utf8'));
+      name = meta.name || id; description = meta.description || `The ${id} skill.`;
+    } else if (type === 'plugins') {
+      file = PLUGIN_FILES[id] ? join(root, PLUGIN_FILES[id]) : null;
+      if (!file) return null;
+      const meta = readJson(file);
+      name = `${meta.name} (${id})`; description = meta.description ?? '';
+    } else if (type === 'themes') {
+      file = join(root, 'library', 'themes', id, 'theme.json');
+      if (!existsSync(file)) return null;
+      const meta = readJson(file);
+      name = meta.title ?? id; description = meta.summary ?? `The ${id} theme.`;
+    } else if (type === 'templates') {
+      file = join(root, 'templates', id, 'example.json');
+      if (!existsSync(file)) return null;
+      name = id; description = `Reusable ${id} template.`;
+    } else {
+      const item = resourceCatalog().video.find(entry => entry.id === id);
+      if (!item) return null;
+      return {id, type, name: item.name, description: item.description, content: JSON.stringify(item, null, 2)};
+    }
+    return {id, type, name, description, content: readFileSync(file, 'utf8')};
+  }, null);
+}
+
 /** Only pages served by this server may change files (blocks requests from other sites). */
-const foreign = req => { const origin = req.headers.origin; return Boolean(origin) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin); };
+const foreign = req => !allowedOrigin(req.headers.origin) || !allowedHost(req.headers.host);
+
+// ---------- the optional, read-only dashboard assistant ----------
+// Config: CONTENTSKILLS_AGENT_API_KEY (or GOOGLE_API_KEY), CONTENTSKILLS_AGENT_FREE_TIER_ONLY=1,
+// CONTENTSKILLS_AGENT_MODEL and CONTENTSKILLS_AGENT_URL. It stays disabled without a key and
+// an explicit no-charge-plan confirmation; see docs/dashboard-assistant.md.
+const agent = createAgent({root, freeTierOnly: ['1', 'true', 'yes'].includes(String(process.env.CONTENTSKILLS_AGENT_FREE_TIER_ONLY ?? '').trim().toLowerCase())});
+const AGENT_LIMIT = 12, AGENT_WINDOW_MS = 60000;
+const agentHits = new Map();
+/** Behind nginx the last forwarded hop is the real client; direct callers use the socket address. */
+function agentClient(req) {
+  const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  return hops.at(-1) ?? req.socket.remoteAddress ?? 'unknown';
+}
+function agentLimited(req) {
+  const key = agentClient(req), now = Date.now();
+  const hits = (agentHits.get(key) ?? []).filter(at => now - at < AGENT_WINDOW_MS);
+  if (agentHits.size > 1000) agentHits.delete(agentHits.keys().next().value);
+  if (hits.length >= AGENT_LIMIT) { agentHits.set(key, hits); return true; }
+  hits.push(now);
+  agentHits.set(key, hits);
+  return false;
+}
+
 /** Read a small JSON body, then call `use(data)`; whatever it throws is reported as a 400. */
 function body(req, res, limit, use) {
   let text = '', over = false;
@@ -328,6 +448,27 @@ function finish(project, file = 'cut.mp4') {
 
 function api(req, res, path) {
   if (path === '/api/whoami') return sendJson(res, 200, {app: 'contentskills', root});      // lets `npm run link` tell this server from another on the same port
+  if (req.method === 'GET' && path === '/api/resources') return sendJson(res, 200, resourceCatalog());
+  const resource = /^\/api\/resources\/([a-z0-9-]+)\/([a-z0-9-]+)$/.exec(path);
+  if (resource && req.method === 'GET') {
+    const detail = resourceDetail(resource[1], resource[2]);
+    return detail ? sendJson(res, 200, detail) : sendJson(res, 404, {error: 'No such resource'});
+  }
+  if (path === '/api/agent') {
+    const status = agent.status();
+    if (req.method === 'GET') return sendJson(res, 200, status);
+    if (req.method !== 'POST') return sendJson(res, 405, {error: 'Method not allowed'});
+    if (foreign(req)) return sendJson(res, 403, {error: 'Forbidden origin'});
+    if (!status.configured) return sendJson(res, 503, {error: 'Assistant is not configured on this server.'});
+    if (agentLimited(req)) return sendJson(res, 429, {error: 'Too many assistant requests. Try again shortly.'});
+    return body(req, res, 8000, async ({message, project, history} = {}) => {
+      try {
+        sendJson(res, 200, await agent.chat({message, project, history}));
+      } catch (error) {
+        if (!res.headersSent) sendJson(res, 400, {error: error.message});
+      }
+    });
+  }
   const fin = /^\/api\/projects\/([a-z0-9-]+)\/final$/.exec(path);
   if (fin) {
     const [, project] = fin;
@@ -484,12 +625,13 @@ function handle(req, res) {
 export function start(port = 4600) {
   return new Promise((ok, bad) => {
     // one bad request (a broken settings file, an unreadable project) answers 500; it never stops the server
-    const safe = (req, res) => { const fail = error => { console.error(`${req.method} ${req.url}: ${error.stack ?? error}`); if (!res.headersSent) sendJson(res, 500, {error: String(error.message ?? error)}); else res.end(); };
-      // Only this machine's own pages may talk to the server: it can start renders and an agent. A request whose Host is
-      // not local (DNS rebinding) or that comes from a page on another site (Origin) is refused.
-      const local = value => { try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname); } catch { return false; } };
-      if (!local('http://' + (req.headers.host ?? '')) || (req.headers.origin && !local(req.headers.origin))) return sendJson(res, 403, {error: 'This server only answers pages opened on this computer.'});
-      try { Promise.resolve(handle(req, res)).catch(fail); } catch (error) { fail(error); } };
+    const safe = (req, res) => {
+      const fail = error => { console.error(`${req.method} ${req.url}: ${error.stack ?? error}`); if (!res.headersSent) sendJson(res, 500, {error: String(error.message ?? error)}); else res.end(); };
+      // Reject arbitrary Host headers (DNS rebinding) and cross-site writes. Reverse proxies must set
+      // Host to the public domain and TLS at the proxy to this server.
+      if (!allowedHost(req.headers.host) || !allowedOrigin(req.headers.origin)) return sendJson(res, 403, {error: 'This server only answers the configured dashboard origin.'});
+      try { Promise.resolve(handle(req, res)).catch(fail); } catch (error) { fail(error); }
+    };
     const server = createServer(safe).on('error', bad);
     server.listen(port, '127.0.0.1', () => ok({server, port: server.address().port}));
   });

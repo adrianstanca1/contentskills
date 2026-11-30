@@ -361,7 +361,7 @@ Everything below is true of the code today; follow the pointers only when you ne
 | `library/_shared/` | loader, captions engine (`captions.js`), safe zone (`placement.js`), `stage.html` (one piece on its own) |
 | `pipeline/` | the commands (`check`, `voice`, `stills`, `sketch`, `approve`, `make`, `qa`, `review`) and the browser pages: `storyboard/` (the user's sign-off), `draft/` (live player, also what frames are drawn from), `review/` (finished video) |
 | `settings/` | `defaults.json` (shared defaults) and the user's own `user.json` (git-ignored): name, handle, loudness, mix. See "The user's settings" |
-| `dashboard/serve.mjs` | the local server (`npm run dashboard`; port 4600, or the next free one: `npm run link` prints the address) and its JSON API, listed at the top of the file |
+| `dashboard/serve.mjs` | the local server (`npm run dashboard`; port 4600, or the next free one: `npm run link` prints the address) and its JSON API, listed at the top of the file; the optional read-only assistant is documented in `docs/dashboard-assistant.md` |
 
 **A piece** (`library/themes/<t>/<category>/pieces/<name>.js`): `export const meta = {duration}`, `export const defaults = {…}`,
 `export function mount(el, props) { …; return {seek(t) {…}} }`. `seek` is a pure function of `t` (seconds from the start
